@@ -1,0 +1,152 @@
+server:
+  port: 8080
+  # Increase Tomcat thread pool from default 200 to make exhaustion more dramatic
+  # Under slow mode without bulkhead: 25 concurrent requests × 3000ms = 75 thread-seconds
+  # which can exhaust this pool under load
+  tomcat:
+    threads:
+      max: 50          # Intentionally reduced to demonstrate thread exhaustion more quickly
+      min-spare: 10
+    accept-count: 50   # Requests queued when all threads are busy
+    connection-timeout: 5000
+
+spring:
+  application:
+    name: fault-propagation-demo
+  # Jackson
+  jackson:
+    serialization:
+      write-dates-as-timestamps: false
+    default-property-inclusion: NON_NULL
+
+# ─────────────────────────────────────────────────────────────
+# Fraud Service base URL — both services run in-process here.
+# In a real deployment this would point to a separate host/port.
+# ─────────────────────────────────────────────────────────────
+fraud-service:
+  base-url: http://localhost:8080
+
+# ─────────────────────────────────────────────────────────────
+# Resilience4j Configuration
+# ─────────────────────────────────────────────────────────────
+resilience4j:
+
+  # ── ThreadPoolBulkhead ──────────────────────────────────────
+  # Isolates all Fraud Service calls to a dedicated thread pool.
+  # This is the primary fault-isolation mechanism: even if the
+  # Fraud Service hangs all 10 threads, Tomcat's 50 threads are
+  # unaffected and can continue serving other endpoints.
+  thread-pool-bulkhead:
+    instances:
+      fraudService:
+        max-thread-pool-size: 10       # Max concurrent Fraud Service calls
+        core-thread-pool-size: 5       # Kept warm for steady-state load
+        queue-capacity: 20             # Requests waiting for a thread
+        keep-alive-duration: 20s
+        # Metrics enabled for Prometheus scraping
+        writeable-stack-trace-enabled: true
+
+  # ── CircuitBreaker ──────────────────────────────────────────
+  # Monitors Fraud Service call outcomes. After sufficient failures
+  # (or slow calls), opens the circuit to prevent cascading failures.
+  #
+  # State transitions:
+  #   CLOSED (healthy)
+  #     → OPEN after failureRateThreshold exceeded in sliding window
+  #     → HALF_OPEN after waitDurationInOpenState
+  #     → CLOSED if permittedNumberOfCallsInHalfOpenState succeed
+  #     → OPEN if they fail
+  circuit-breaker:
+    instances:
+      fraudService:
+        # Window type: COUNT_BASED uses last N calls; TIME_BASED uses last N seconds
+        sliding-window-type: COUNT_BASED
+        sliding-window-size: 10        # Evaluate last 10 calls
+        minimum-number-of-calls: 5     # Need at least 5 calls before opening
+        failure-rate-threshold: 50     # Open if ≥50% of calls fail
+        slow-call-rate-threshold: 80   # Also open if ≥80% of calls are "slow"
+        slow-call-duration-threshold: 2s  # Calls > 2s are "slow"
+        wait-duration-in-open-state: 30s  # Wait 30s before half-open
+        permitted-number-of-calls-in-half-open-state: 3
+        automatic-transition-from-open-to-half-open-enabled: true
+        # Record exceptions that indicate downstream issues
+        record-exceptions:
+          - java.io.IOException
+          - java.util.concurrent.TimeoutException
+          - org.springframework.web.reactive.function.client.WebClientRequestException
+        # Do NOT record BulkheadFullException as a circuit failure —
+        # bulkhead saturation is a separate concern from service health
+        ignore-exceptions:
+          - io.github.resilience4j.bulkhead.BulkheadFullException
+
+  # ── TimeLimiter ─────────────────────────────────────────────
+  # Cancels the CompletableFuture returned by the bulkhead if the
+  # Fraud Service does not respond within the timeout.
+  # Note: TimeLimiter cancels the future but may not close the
+  # underlying TCP connection — that's handled by the WebClient/Netty timeout.
+  time-limiter:
+    instances:
+      fraudService:
+        timeout-duration: 2s           # Narrower than slow-call threshold to ensure triggering
+        cancel-running-future: true    # Cancel the underlying CompletableFuture on timeout
+
+# ─────────────────────────────────────────────────────────────
+# Actuator / Micrometer
+# ─────────────────────────────────────────────────────────────
+management:
+  endpoints:
+    web:
+      exposure:
+        # Expose all endpoints for research/demo purposes
+        # In production: limit to health,info,prometheus
+        include: "*"
+  endpoint:
+    health:
+      show-details: always
+      show-components: always
+      # This is the critical configuration: by default, custom HealthIndicators
+      # affect the top-level status. Set group to 'readiness' to control what
+      # Kubernetes probes see.
+      probes:
+        enabled: true
+    shutdown:
+      enabled: false
+  health:
+    # Liveness: JVM is running (does NOT include transactionPath)
+    livenessstate:
+      enabled: true
+    # Readiness: ready to serve traffic
+    # In this demo, readinessstate does NOT include transactionPathHealthIndicator
+    # by default — illustrating how K8s readiness probes can miss transaction degradation
+    readinessstate:
+      enabled: true
+    # Resilience4j health integration
+    circuitbreakers:
+      enabled: true
+    ratelimiters:
+      enabled: false
+  metrics:
+    export:
+      prometheus:
+        enabled: true
+    tags:
+      application: ${spring.application.name}
+      environment: demo
+    distribution:
+      percentiles-histogram:
+        payment.requests.latency: true
+        payment.fraud.latency.ms: true
+      percentiles:
+        payment.requests.latency: 0.5,0.75,0.95,0.99
+        payment.fraud.latency.ms: 0.5,0.95,0.99
+
+# ─────────────────────────────────────────────────────────────
+# Logging
+# ─────────────────────────────────────────────────────────────
+logging:
+  level:
+    com.example.faultpropagation: DEBUG
+    io.github.resilience4j: INFO
+    org.springframework.web: INFO
+  pattern:
+    console: "%d{HH:mm:ss.SSS} [%thread] %-5level %logger{36} - %msg%n"

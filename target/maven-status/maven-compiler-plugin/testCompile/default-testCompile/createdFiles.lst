@@ -1,0 +1,5 @@
+com\example\faultpropagation\payment\PaymentControllerTest.class
+com\example\faultpropagation\payment\PaymentServiceTest.class
+com\example\faultpropagation\fraud\FraudControllerTest.class
+com\example\faultpropagation\fraud\FraudControllerTest$TestConfig.class
+com\example\faultpropagation\payment\PaymentMetricsTest.class
