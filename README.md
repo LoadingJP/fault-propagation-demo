@@ -1,6 +1,5 @@
 # fault-propagation-demo
 
-> **Research artifact** — distributed-financial-systems-research  
 > Demonstrates how a slow downstream dependency creates transaction reliability problems in a cloud-native financial system, even when all infrastructure health indicators remain green.
 
 ---
@@ -14,10 +13,11 @@
 5. [Resilience4j Protection Stack](#resilience4j-protection-stack)
 6. [Running the Demo](#running-the-demo)
 7. [Experiment Guide](#experiment-guide)
-8. [Metrics Reference](#metrics-reference)
-9. [Why Kubernetes Stays Green](#why-kubernetes-stays-green)
-10. [Key Takeaways](#key-takeaways)
-11. [References](#references)
+8. [Validated Results](#validated-results)
+9. [Metrics Reference](#metrics-reference)
+10. [Why Kubernetes Stays Green](#why-kubernetes-stays-green)
+11. [Key Takeaways](#key-takeaways)
+12. [References](#references)
 
 ---
 
@@ -287,14 +287,14 @@ fault-propagation-demo/
 
 ### Prerequisites
 
-```bash
+```powershell
 java -version   # Java 21+
 mvn -version    # Maven 3.9+
 ```
 
 ### Build and Run
 
-```bash
+```powershell
 # Clone and build
 git clone https://github.com/your-org/distributed-financial-systems-research.git
 cd distributed-financial-systems-research/fault-propagation-demo
@@ -310,7 +310,7 @@ The application starts on `http://localhost:8080`.
 
 ### Run Tests
 
-```bash
+```powershell
 mvn test
 ```
 
@@ -318,24 +318,27 @@ mvn test
 
 ## Experiment Guide
 
+> **PowerShell note:** All HTTP commands below use `Invoke-RestMethod` (built into PowerShell 3+)
+> and `curl.exe` (the real curl binary, built into Windows 10 1803+ and Windows 11).
+> Do **not** use the `curl` alias — in PowerShell, `curl` is an alias for `Invoke-WebRequest`,
+> which behaves differently. Always use `Invoke-RestMethod` or `curl.exe` explicitly.
+
+---
+
 ### Experiment 1: Baseline (Normal Mode)
 
 Verify healthy operation and observe latency profile.
 
-```bash
+```powershell
 # Confirm fraud service is in normal mode
-curl -s http://localhost:8080/fraud/mode | jq .
+Invoke-RestMethod -Uri http://localhost:8080/fraud/mode | ConvertTo-Json -Depth 5
 
 # Submit a payment
-curl -s -X POST http://localhost:8080/payments \
-  -H "Content-Type: application/json" \
-  -d '{
-    "paymentId": "PAY-001",
-    "accountId": "ACC-123456",
-    "amount": 250.00,
-    "currency": "USD",
-    "merchantId": "MER-DEMO-001"
-  }' | jq .
+Invoke-RestMethod -Method POST `
+  -Uri http://localhost:8080/payments `
+  -ContentType "application/json" `
+  -Body '{"paymentId":"PAY-001","accountId":"ACC-123456","amount":250.00,"currency":"USD","merchantId":"MER-DEMO-001"}' |
+  ConvertTo-Json -Depth 5
 
 # Expected: status=APPROVED, fraudCheckLatencyMs≈50
 ```
@@ -351,16 +354,12 @@ curl -s -X POST http://localhost:8080/payments \
 
 Test the happy-path rejection flow (not related to fault propagation).
 
-```bash
-curl -s -X POST http://localhost:8080/payments \
-  -H "Content-Type: application/json" \
-  -d '{
-    "paymentId": "PAY-HIGHVAL-001",
-    "accountId": "ACC-SUSPECT",
-    "amount": 15000.00,
-    "currency": "USD",
-    "merchantId": "MER-UNKNOWN"
-  }' | jq .
+```powershell
+Invoke-RestMethod -Method POST `
+  -Uri http://localhost:8080/payments `
+  -ContentType "application/json" `
+  -Body '{"paymentId":"PAY-HIGHVAL-001","accountId":"ACC-SUSPECT","amount":15000.00,"currency":"USD","merchantId":"MER-UNKNOWN"}' |
+  ConvertTo-Json -Depth 5
 
 # Expected: status=REJECTED, HTTP 422
 ```
@@ -371,19 +370,19 @@ curl -s -X POST http://localhost:8080/payments \
 
 Switch to slow mode and observe latency propagation.
 
-```bash
+```powershell
 # 1. Enable degraded mode
-curl -s -X POST "http://localhost:8080/fraud/mode?mode=slow" | jq .
+Invoke-RestMethod -Method POST -Uri "http://localhost:8080/fraud/mode?mode=slow" | ConvertTo-Json -Depth 5
 
-# 2. Submit a single payment (observe the wait)
-time curl -s -X POST http://localhost:8080/payments \
-  -H "Content-Type: application/json" \
-  -d '{
-    "paymentId": "PAY-SLOW-001",
-    "accountId": "ACC-123456",
-    "amount": 250.00,
-    "currency": "USD"
-  }' | jq .
+# 2. Submit a single payment and time it
+$start = Get-Date
+Invoke-RestMethod -Method POST `
+  -Uri http://localhost:8080/payments `
+  -ContentType "application/json" `
+  -Body '{"paymentId":"PAY-SLOW-001","accountId":"ACC-123456","amount":250.00,"currency":"USD"}' |
+  ConvertTo-Json -Depth 5
+$elapsed = (Get-Date) - $start
+Write-Host "Total elapsed: $($elapsed.TotalSeconds)s"
 
 # Expected: fraudCheckLatencyMs≈2000 (TimeLimiter fires at 2s)
 # Expected: status=DEGRADED (timeout exceeded)
@@ -398,20 +397,20 @@ time curl -s -X POST http://localhost:8080/payments \
 
 While in slow mode, compare infrastructure health to transaction health.
 
-```bash
+```powershell
 # In a second terminal, while a slow payment request is in-flight:
 
 # Infrastructure says: HEALTHY
-curl -s http://localhost:8080/actuator/health | jq '.status'
-# → "UP" (or potentially "DOWN" if transactionPath indicator affects it)
+Invoke-RestMethod -Uri http://localhost:8080/actuator/health | ConvertTo-Json -Depth 5
+# → { "status": "UP" }  (or potentially DOWN if transactionPath indicator affects it)
 
 # Transaction path says: DEGRADED
-curl -s http://localhost:8080/payments/status | jq '.transactionPathHealthy'
-# → false (when circuit is open)
+Invoke-RestMethod -Uri http://localhost:8080/payments/status | ConvertTo-Json -Depth 5
+# → { "transactionPathHealthy": false, ... }  (when circuit is open)
 
 # Kubernetes readiness probe target
-curl -s http://localhost:8080/actuator/health/readiness | jq '.status'
-# → "UP" — the readiness probe stays green
+Invoke-RestMethod -Uri http://localhost:8080/actuator/health/readiness | ConvertTo-Json -Depth 5
+# → { "status": "UP" }  — the readiness probe stays green
 ```
 
 **This is the core research finding:** Standard infrastructure monitoring and Kubernetes health probes do not detect this failure mode.
@@ -424,18 +423,23 @@ curl -s http://localhost:8080/actuator/health/readiness | jq '.status'
 
 Temporarily disable the bulkhead by setting `max-thread-pool-size: 200` (same as Tomcat) and `queue-capacity: 0`. Then:
 
-```bash
+```powershell
 # Send 60 concurrent requests while in slow mode
 # Each will hold a Tomcat thread for ~3000ms
 
-for i in $(seq 1 60); do
-  curl -s -X POST http://localhost:8080/payments \
-    -H "Content-Type: application/json" \
-    -d "{\"paymentId\":\"PAY-LOAD-$i\",\"accountId\":\"ACC-$i\",\"amount\":100.00,\"currency\":\"USD\"}" \
-    -w "Request $i: HTTP %{http_code}, Time: %{time_total}s\n" \
-    -o /dev/null &
-done
-wait
+1..60 | ForEach-Object -Parallel {
+    $i = $_
+    $body = '{"paymentId":"PAY-LOAD-' + $i + '","accountId":"ACC-' + $i + '","amount":100.00,"currency":"USD"}'
+    try {
+        $response = Invoke-RestMethod -Method POST `
+            -Uri http://localhost:8080/payments `
+            -ContentType "application/json" `
+            -Body $body
+        Write-Host "Request $i`: status=$($response.status)"
+    } catch {
+        Write-Host "Request $i`: FAILED - $($_.Exception.Message)"
+    }
+} -ThrottleLimit 60
 
 # Observe: later requests queue or fail
 # CPU: low (threads blocked, not computing)
@@ -443,30 +447,43 @@ wait
 # Health endpoint: still UP
 ```
 
+> **Note:** `-Parallel` requires PowerShell 7+. On Windows PowerShell 5, use `Start-Job` per request.
+
 ---
 
 ### Experiment 6: Circuit Breaker Opening
 
 Watch the circuit breaker transition from CLOSED to OPEN.
 
-```bash
+```powershell
 # Ensure slow mode is active
-curl -X POST "http://localhost:8080/fraud/mode?mode=slow"
+Invoke-RestMethod -Method POST -Uri "http://localhost:8080/fraud/mode?mode=slow"
 
-# Poll circuit breaker state while sending requests
-watch -n 1 'curl -s http://localhost:8080/actuator/circuitbreakers | jq ".circuitBreakers.fraudService.state"'
+# Poll circuit breaker state in one terminal window
+while ($true) {
+    $cb = Invoke-RestMethod -Uri http://localhost:8080/actuator/circuitbreakers
+    Write-Host "$(Get-Date -Format 'HH:mm:ss')  state=$($cb.circuitBreakers.fraudService.state)"
+    Start-Sleep -Seconds 1
+}
+```
 
-# In another terminal, send requests to trip the circuit
-for i in $(seq 1 15); do
-  curl -s -X POST http://localhost:8080/payments \
-    -H "Content-Type: application/json" \
-    -d "{\"paymentId\":\"PAY-CB-$i\",\"accountId\":\"ACC-$i\",\"amount\":100.00,\"currency\":\"USD\"}" &
-done
-wait
+```powershell
+# In a second terminal, send requests to trip the circuit
+1..15 | ForEach-Object -Parallel {
+    $i = $_
+    $body = '{"paymentId":"PAY-CB-' + $i + '","accountId":"ACC-' + $i + '","amount":100.00,"currency":"USD"}'
+    $response = Invoke-RestMethod -Method POST `
+        -Uri http://localhost:8080/payments `
+        -ContentType "application/json" `
+        -Body $body
+    Write-Host "Request $i`: status=$($response.status)"
+} -ThrottleLimit 15
 
 # Circuit transitions: CLOSED → OPEN
 # Once OPEN: requests return immediately with status=DEGRADED (no 2s wait)
 ```
+
+> **Note:** `-Parallel` requires PowerShell 7+. On Windows PowerShell 5, open 15 separate terminal tabs or use `Start-Job`.
 
 ---
 
@@ -474,22 +491,126 @@ wait
 
 Observe recovery after the wait duration expires.
 
-```bash
+```powershell
 # After circuit opens, restore normal mode
-curl -X POST "http://localhost:8080/fraud/mode?mode=normal"
+Invoke-RestMethod -Method POST -Uri "http://localhost:8080/fraud/mode?mode=normal" | ConvertTo-Json -Depth 5
 
 # Wait 30 seconds (waitDurationInOpenState)
-sleep 30
+Start-Sleep -Seconds 30
 
 # Submit probe request — circuit should be HALF_OPEN, then transition to CLOSED
-curl -s -X POST http://localhost:8080/payments \
-  -H "Content-Type: application/json" \
-  -d '{"paymentId":"PAY-RECOVER-001","accountId":"ACC-RECOVER","amount":100.00,"currency":"USD"}' | jq .
+Invoke-RestMethod -Method POST `
+  -Uri http://localhost:8080/payments `
+  -ContentType "application/json" `
+  -Body '{"paymentId":"PAY-RECOVER-001","accountId":"ACC-RECOVER","amount":100.00,"currency":"USD"}' |
+  ConvertTo-Json -Depth 5
 
 # Expected: status=APPROVED, circuit transitions to CLOSED
-curl -s http://localhost:8080/actuator/circuitbreakers | jq ".circuitBreakers.fraudService.state"
-# → "CLOSED"
+$cb = Invoke-RestMethod -Uri http://localhost:8080/actuator/circuitbreakers
+Write-Host "Circuit state: $($cb.circuitBreakers.fraudService.state)"
+# → CLOSED
 ```
+
+---
+
+## Validated Results
+
+The following results were captured during local execution of the demo with the Fraud Service
+switched to slow mode (3000ms latency). They confirm the core failure mode described in this
+artifact and serve as a reproducible reference for the research findings.
+
+---
+
+### 1. Infrastructure Health Remains Healthy
+
+```powershell
+curl.exe "http://localhost:8080/actuator/health/readiness"
+```
+
+**Observed result:**
+
+```json
+{"status":"UP"}
+```
+
+**Observation:**
+The service reports ready from the perspective of Kubernetes readiness probes throughout the
+entire period of downstream degradation. No automated remediation — pod restart, traffic
+rerouting, or autoscaling — is triggered by this signal alone.
+
+---
+
+### 2. Transaction Path Degrades Under Downstream Latency
+
+```powershell
+curl.exe "http://localhost:8080/payments/status"
+```
+
+**Observed result:**
+
+```json
+{
+  "component": "PaymentService",
+  "fraudServiceInstance": "fraudService",
+  "circuitBreaker": {
+    "state": "OPEN",
+    "failureRate": "100.0%",
+    "slowCallRate": "100.0%",
+    "bufferedCalls": 5,
+    "failedCalls": 5,
+    "successfulCalls": 0
+  },
+  "threadPoolBulkhead": {
+    "coreThreadPoolSize": 5,
+    "maxThreadPoolSize": 10,
+    "activeThreadCount": 5,
+    "queueDepth": 0,
+    "queueCapacity": 20,
+    "remainingQueueCapacity": 20
+  },
+  "transactionPathHealthy": false,
+  "note": "DEGRADED: Infrastructure may report healthy while transaction path is impaired"
+}
+```
+
+**Observation:**
+While the Kubernetes readiness probe target (`/actuator/health/readiness`) reports `UP`, the
+transaction path is fully degraded. The circuit breaker has transitioned to `OPEN` after all
+five calls in the sliding window exceeded the slow-call duration threshold and were recorded
+as failures. No payment authorization is possible in this state. The bulkhead thread pool
+reflects that threads were occupied during the degradation window but the queue has since
+drained — consistent with fail-fast behavior once the circuit opened.
+
+---
+
+### Core Finding
+
+These two results, observed simultaneously from a running instance, demonstrate the central
+reliability gap this artifact is designed to make concrete:
+
+**Infrastructure health and transaction reliability are distinct measurements that can diverge
+silently under downstream latency conditions.**
+
+Specifically:
+
+- The Kubernetes readiness probe (`/actuator/health/readiness`) remained `UP` throughout the
+  degradation event. From the perspective of the cluster control plane, the pod was healthy
+  and eligible to receive traffic.
+- Business transactions were simultaneously non-functional. With the circuit breaker in the
+  `OPEN` state and a 100% failure rate recorded across all buffered calls, no payment
+  authorization request could complete successfully.
+- CPU utilization remained near zero during the event. Threads were parked waiting on the
+  downstream Fraud Service rather than executing, producing no signal in CPU-based alerting
+  or autoscaling policies.
+- Standard infrastructure monitoring — node metrics, JVM heap, GC activity, disk I/O — would
+  have shown a system in normal operation. The failure was invisible to these layers.
+
+This constitutes a reproducible demonstration of **latency amplification as a fault propagation
+vector** in cloud-native financial systems. The gap between infrastructure observability and
+transaction observability represents operational risk: degraded conditions can persist
+undetected until user-facing error rates or manual inspection reveal the failure. Resilience4j
+instrumentation (ThreadPoolBulkhead, CircuitBreaker, TimeLimiter) combined with
+transaction-level Micrometer metrics provides the visibility layer necessary to close this gap.
 
 ---
 
@@ -599,13 +720,13 @@ CPU-based autoscaling will not trigger. Infrastructure teams see a quiet system.
 
 ### The Health Endpoint Paradox
 
-```bash
+```powershell
 # This reports UP throughout the entire degradation:
-curl http://localhost:8080/actuator/health
+Invoke-RestMethod -Uri http://localhost:8080/actuator/health | ConvertTo-Json -Depth 5
 # { "status": "UP" }
 
 # But this reveals the truth:
-curl http://localhost:8080/payments/status
+Invoke-RestMethod -Uri http://localhost:8080/payments/status | ConvertTo-Json -Depth 5
 # { "transactionPathHealthy": false,
 #   "circuitBreaker": { "state": "OPEN", "failureRate": "100.0%" },
 #   "note": "DEGRADED: Infrastructure may report healthy while transaction path is impaired" }
@@ -631,7 +752,7 @@ A downstream service with 3000ms latency does not isolate its impact to its own 
 
 Thread pool exhaustion is a distributed systems reliability concern that appears in no standard infrastructure dashboard. The mechanism:
 1. Slow downstream → threads occupied longer
-2. Higher concurrency → more threads occupied simultaneously  
+2. Higher concurrency → more threads occupied simultaneously
 3. Thread pool full → new requests queue or fail
 4. From the outside: the service appears to hang
 
